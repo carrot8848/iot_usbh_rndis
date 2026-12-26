@@ -5,7 +5,10 @@ dependencies:
     version: '*'
   espressif/iot_usbh_cdc:
     public: true
-    version: ^3.1.1
+    # ML307R fix: 指向 cdc fork（注册回调时重放 CONNECTED）。原 ^3.1.1 会匹配不到
+    # prerelease 的 3.1.1-ml307，组件管理器会回退到官方 registry 的 3.1.1（未打补丁）
+    git: https://github.com/carrot8848/iot_usbh_cdc.git
+    version: v3.1.1-ml307
   idf: '>=5.2'
 description: USB Host ETH RNDIS Driver
 documentation: https://docs.espressif.com/projects/esp-iot-solution/en/latest/usb/usb_host/usb_rndis.html
