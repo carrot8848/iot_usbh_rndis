@@ -33,7 +33,7 @@ static const char *TAG = "usbh_rndis";
 
 #define RNDIS_EVENT_ALL (RNDIS_CONNECTED | RNDIS_DISCONNECTED | RNDIS_LINE_CHANGE | RNDIS_STOP | RNDIS_STOP_DONE | RNDIS_RESPONSE_AVAILABLE)
 #define RNDIS_CONTROL_BUFFER_SIZE 1025
-#define RNDIS_CONTROL_RETRY_COUNT 10
+#define RNDIS_CONTROL_RETRY_COUNT 1
 #define RNDIS_CONTROL_RETRY_DELAY_MS 40
 #define RNDIS_RESPONSE_DATA_OFFSET_BASE 8
 
@@ -54,6 +54,7 @@ typedef struct {
     uint32_t max_transfer_size; /* max size in one transfer */
     uint32_t link_speed;
     bool connect_status;
+    iot_eth_link_t reported_link; // ML307R fix: LINK 上报去重
     uint8_t *ctrl_buffer;
     size_t rx_pending_data_len;
     uint8_t mac_addr[6];
@@ -579,8 +580,8 @@ static void _usbh_rndis_notif_cb(usbh_cdc_port_handle_t cdc_port_handle, iot_cdc
         return;
     }
 
-    atomic_fetch_add(&rndis->pending_responses, 1);
-    xEventGroupSetBits(rndis->event_group, RNDIS_RESPONSE_AVAILABLE);
+    // ML307R fix: 短路通知驱动的异步 EP0（异步 GET_ENCAPSULATED_RESPONSE 打乱模组状态机）
+    return;
 }
 
 static void _usbh_rndis_dev_event_cb(usbh_cdc_device_event_t event, usbh_cdc_device_event_data_t *event_data, void *user_ctx)
@@ -659,13 +660,19 @@ static void _usbh_rndis_task(void *arg)
         if (events & RNDIS_DISCONNECTED) {
             rndis->request_id = 0;
             iot_eth_link_t link = IOT_ETH_LINK_DOWN;
-            rndis->mediator->on_stage_changed(rndis->mediator, IOT_ETH_STAGE_LINK, &link);
+            if (link != rndis->reported_link) {
+                rndis->reported_link = link;
+                rndis->mediator->on_stage_changed(rndis->mediator, IOT_ETH_STAGE_LINK, &link);
+            }
             delay_time_ms = 500;
         }
         if (events & RNDIS_LINE_CHANGE) {
             ESP_LOGI(TAG, "RNDIS line change: %d", rndis->connect_status);
             iot_eth_link_t link = rndis->connect_status ? IOT_ETH_LINK_UP : IOT_ETH_LINK_DOWN;
-            rndis->mediator->on_stage_changed(rndis->mediator, IOT_ETH_STAGE_LINK, &link);
+            if (link != rndis->reported_link) {
+                rndis->reported_link = link;
+                rndis->mediator->on_stage_changed(rndis->mediator, IOT_ETH_STAGE_LINK, &link);
+            }
             delay_time_ms = rndis->connect_status ? 5000 : 500;
         }
         if ((events & RNDIS_RESPONSE_AVAILABLE) && rndis->cdc_port != NULL) {
@@ -704,6 +711,7 @@ static esp_err_t usbh_rndis_init(iot_eth_driver_t *driver)
     rndis->event_group = xEventGroupCreate();
     ESP_RETURN_ON_FALSE(rndis->event_group != NULL, ESP_ERR_NO_MEM, TAG, "Failed to create event group");
     rndis->ctrl_buffer = calloc(1, RNDIS_CONTROL_BUFFER_SIZE);
+    rndis->reported_link = IOT_ETH_LINK_DOWN; // 注意 IOT_ETH_LINK_UP=0/DOWN=1，必须显式置 DOWN
     ESP_GOTO_ON_FALSE(rndis->ctrl_buffer != NULL, ESP_ERR_NO_MEM, err_ctrl_buffer, TAG, "Failed to allocate RNDIS control buffer");
 
     // Generate a MAC address for the interface
